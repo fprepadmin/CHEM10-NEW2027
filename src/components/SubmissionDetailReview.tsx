@@ -19,11 +19,24 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
   isSolutionVisible = true,
 }) => {
   const [resolvedQuestions, setResolvedQuestions] = useState<Question[]>(initialQuestions || []);
+  const [targetSetQuestions, setTargetSetQuestions] = useState<Question[]>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
 
-  // Resolve all questions for this submission (supports both Question Bank AND Standalone/Embedded Exam Sets)
+  // Helper: normalize text for fuzzy explanation matching (recovers old submissions even if exam set was re-imported with new q-... IDs)
+  const normalizeTextKey = (txt?: string | null): string => {
+    if (!txt) return '';
+    return String(txt)
+      .toLowerCase()
+      .replace(/\$+/g, '')
+      .replace(/\\[a-z]+/g, '')
+      .replace(/[^a-z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+/gi, '')
+      .trim();
+  };
+
+  // Resolve all questions for this submission (4-tier auto-recovery for both new & already-submitted exams)
   useEffect(() => {
-    const questionIds = submission.details?.map(d => d.questionId).filter(Boolean) || [];
+    const detailsList = submission.details || [];
+    const questionIds = detailsList.map(d => d.questionId).filter(Boolean);
     const baseMap = new Map<string, Question>();
     if (initialQuestions && initialQuestions.length > 0) {
       initialQuestions.forEach(q => {
@@ -31,9 +44,11 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
       });
     }
 
-    const missingIds = questionIds.filter(id => !baseMap.has(id));
-    if (missingIds.length === 0) {
+    // Check if every detail already has either an exact ID match in initialQuestions OR an embedded snapshot
+    const needsLookup = detailsList.some(d => !baseMap.has(d.questionId) && !d.questionContent);
+    if (!needsLookup) {
       setResolvedQuestions(Array.from(baseMap.values()));
+      setTargetSetQuestions(initialQuestions || []);
       return;
     }
 
@@ -42,8 +57,9 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
       setLoadingQuestions(true);
       try {
         const map = new Map<string, Question>(baseMap);
+        let setQs: Question[] = [];
 
-        // 1. Check standalone/embedded questions inside the submission's QuestionSet first
+        // 1. Resolve QuestionSet (cache-first, 0 extra Firestore reads when warm)
         let targetSetId = submission.questionSetId;
         if (!targetSetId && submission.assignmentId) {
           try {
@@ -55,15 +71,22 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
         if (targetSetId) {
           try {
             const set = await questionSetService.getSetById(targetSetId);
-            if (set?.questions && Array.isArray(set.questions)) {
+            if (set?.questions && Array.isArray(set.questions) && set.questions.length > 0) {
+              setQs = set.questions;
               set.questions.forEach(q => {
+                if (q?.id && !map.has(q.id)) map.set(q.id, q);
+              });
+            } else if (set?.questionIds && set.questionIds.length > 0) {
+              const fromSetIds = await questionService.getQuestionsByIds(set.questionIds);
+              setQs = fromSetIds;
+              fromSetIds.forEach(q => {
                 if (q?.id && !map.has(q.id)) map.set(q.id, q);
               });
             }
           } catch {}
         }
 
-        // 2. Fetch any still-missing questions from the global `questions` collection
+        // 2. Fetch any still-missing questions by ID from global `questions` collection (cache-first)
         let stillMissing = questionIds.filter(id => !map.has(id));
         if (stillMissing.length > 0) {
           const fromDb = await questionService.getQuestionsByIds(stillMissing);
@@ -72,14 +95,21 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
           });
         }
 
-        // 3. Final fallback: scan questionSets if submission.questionSetId was missing or migrated
+        // 3. Scan all cached/remote questionSets (handles standalone sets whose ID or questionSetId changed)
         stillMissing = questionIds.filter(id => !map.has(id));
+        let allPoolQuestions: Question[] = [...setQs, ...Array.from(map.values())];
         if (stillMissing.length > 0) {
           try {
             const allSets = await questionSetService.getSets();
             const missingSet = new Set(stillMissing);
+            // Also try matching by questionSetTitle if targetSetId didn't return embedded questions
+            const subTitleNorm = normalizeTextKey(submission.questionSetTitle);
             for (const s of allSets) {
-              if (s.questions && Array.isArray(s.questions)) {
+              if (s.questions && Array.isArray(s.questions) && s.questions.length > 0) {
+                allPoolQuestions.push(...s.questions);
+                if (setQs.length === 0 && subTitleNorm && normalizeTextKey(s.title) && (subTitleNorm.includes(normalizeTextKey(s.title)) || normalizeTextKey(s.title).includes(subTitleNorm))) {
+                  setQs = s.questions;
+                }
                 for (const q of s.questions) {
                   if (q?.id && missingSet.has(q.id) && !map.has(q.id)) {
                     map.set(q.id, q);
@@ -90,13 +120,61 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
           } catch {}
         }
 
+        // 4. Smart Auto-Recovery for ALREADY-SUBMITTED exams where old q-... IDs no longer match (e.g. set was re-imported/edited):
+        //    Match by normalized explanation text OR by correctAnswer + position inside the matching QuestionSet!
+        stillMissing = questionIds.filter(id => !map.has(id));
+        if (stillMissing.length > 0) {
+          // Build explanation lookup index from all available questions
+          const byExplanation = new Map<string, Question>();
+          for (const candidate of allPoolQuestions) {
+            const expKey = normalizeTextKey(candidate.explanation);
+            if (expKey.length >= 15 && !byExplanation.has(expKey)) {
+              byExplanation.set(expKey, candidate);
+            }
+          }
+
+          detailsList.forEach((detail, idx) => {
+            if (!detail.questionId || map.has(detail.questionId)) return;
+
+            // 4a. Match by normalized explanation text (100% exact even across re-imported sets!)
+            const dExpKey = normalizeTextKey(detail.explanation);
+            if (dExpKey.length >= 15) {
+              const expHit = byExplanation.get(dExpKey);
+              if (expHit) {
+                map.set(detail.questionId, { ...expHit, id: detail.questionId });
+                return;
+              }
+              // Substring fallback for minor LaTeX/spacing differences
+              const prefix = dExpKey.slice(0, 40);
+              if (prefix.length >= 20) {
+                const fuzzyHit = allPoolQuestions.find(c => {
+                  const ck = normalizeTextKey(c.explanation);
+                  return ck.length >= 20 && (ck.includes(prefix) || dExpKey.includes(ck.slice(0, 40)));
+                });
+                if (fuzzyHit) {
+                  map.set(detail.questionId, { ...fuzzyHit, id: detail.questionId });
+                  return;
+                }
+              }
+            }
+
+            // 4b. Positional match inside the target QuestionSet if question counts match
+            if (setQs.length > 0 && idx < setQs.length && setQs.length === detailsList.length) {
+              const posCandidate = setQs[idx];
+              if (posCandidate) {
+                map.set(detail.questionId, { ...posCandidate, id: detail.questionId });
+              }
+            }
+          });
+        }
+
         if (isMounted) {
           const ordered = questionIds.map(id => map.get(id)).filter(Boolean) as Question[];
-          // Keep any extra initialQuestions too
           map.forEach((q, id) => {
             if (!ordered.some(item => item.id === id)) ordered.push(q);
           });
           setResolvedQuestions(ordered);
+          setTargetSetQuestions(setQs);
         }
       } catch (err) {
         console.warn("Could not load missing questions for review:", err);
@@ -134,7 +212,16 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
       </div>
 
       {details.map((detail, idx) => {
-        const q = resolvedQuestions.find(rq => rq.id === detail.questionId);
+        const matchedQ = resolvedQuestions.find(rq => rq.id === detail.questionId)
+          || (targetSetQuestions.length === details.length ? targetSetQuestions[idx] : undefined);
+        const q: Partial<Question> | undefined = matchedQ || (detail.questionContent ? {
+          id: detail.questionId,
+          content: detail.questionContent,
+          type: detail.questionType,
+          options: detail.questionOptions,
+          imageUrl: detail.questionImageUrl,
+          lessonName: detail.questionLessonName,
+        } : undefined);
         const isCorrect = detail.isCorrect ?? false;
 
         // Determine question type accurately

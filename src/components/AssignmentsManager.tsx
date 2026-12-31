@@ -1883,6 +1883,7 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
             <div className="pt-2">
               <SubmissionDetailReview
                 submission={selectedSubmissionView}
+                questions={detailAssignmentQuestions}
                 isAnswerReviewAllowed={true}
                 isSolutionVisible={true}
               />

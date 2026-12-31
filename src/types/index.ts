@@ -372,6 +372,11 @@ export interface Submission {
     score: number;
     scoreRatio?: number;
     explanation?: string;
+    questionContent?: string;
+    questionType?: QuestionType;
+    questionOptions?: QuestionOption[];
+    questionImageUrl?: string;
+    questionLessonName?: string;
     subDetails?: {
       index: number;
       label: string;

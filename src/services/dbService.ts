@@ -340,45 +340,80 @@ export const questionService = {
     return null;
   },
 
-  // Student-Safe Fetch: Returns questions strictly WITHOUT correctAnswer and explanation (High Speed Batching)
+  // Student-Safe Fetch: Returns questions strictly WITHOUT correctAnswer and explanation (Cache-First + High Speed Batching)
   async getQuestionsByIds(ids: string[]): Promise<Question[]> {
     if (!ids || ids.length === 0) return [];
     try {
       const validIds = ids.filter(Boolean);
-      const chunks: string[][] = [];
-      for (let i = 0; i < validIds.length; i += 30) {
-        chunks.push(validIds.slice(i, i + 30));
+      const questionMap = new Map<string, Question>();
+
+      // 1. Check in-memory cache first (0 Firestore reads if questions_all is warm)
+      const cachedAll = memoryCache.get('questions_all')?.data as Question[] | undefined;
+      if (Array.isArray(cachedAll) && cachedAll.length > 0) {
+        const cachedById = new Map(cachedAll.map(q => [q.id, q]));
+        for (const id of validIds) {
+          const hit = cachedById.get(id);
+          if (hit) {
+            const { correctAnswer: _ca, explanation: _ex, ...sanitized } = hit as any;
+            questionMap.set(id, { ...sanitized, id: hit.id } as Question);
+          }
+        }
       }
 
-      const chunkPromises = chunks.map(async (chunk) => {
-        try {
-          const q = query(collection(db, 'questions'), where(documentId(), 'in', chunk));
-          const snap = await getDocs(q);
-          return snap.docs.map(d => {
-            const data = d.data();
-            const { correctAnswer: _ca, explanation: _ex, ...sanitized } = data;
-            return { id: d.id, ...sanitized } as Question;
-          });
-        } catch (e) {
-          // Fallback to parallel individual getDoc if where in fails
-          const individualPromises = chunk.map(async (id) => {
-            try {
-              const d = await getDoc(doc(db, 'questions', id));
-              if (d.exists()) {
-                const { correctAnswer: _ca, explanation: _ex, ...sanitized } = d.data();
-                return { id: d.id, ...sanitized } as Question;
+      // 2. Also check cached questionSets (embedded standalone questions)
+      const missingAfterBank = validIds.filter(id => !questionMap.has(id));
+      if (missingAfterBank.length > 0) {
+        const cachedSets = memoryCache.get('questionSets_all')?.data as QuestionSet[] | undefined;
+        const allAvailableSets = [...(cachedSets || []), ...getLocalCustomQuestionSets()];
+        const missingSet = new Set(missingAfterBank);
+        for (const s of allAvailableSets) {
+          if (s.questions && Array.isArray(s.questions)) {
+            for (const q of s.questions) {
+              if (q?.id && missingSet.has(q.id) && !questionMap.has(q.id)) {
+                const { correctAnswer: _ca, explanation: _ex, ...sanitized } = q as any;
+                questionMap.set(q.id, { ...sanitized, id: q.id } as Question);
               }
-            } catch (err) {}
-            return null;
-          });
-          const indRes = await Promise.all(individualPromises);
-          return indRes.filter((q): q is Question => q !== null);
+            }
+          }
         }
-      });
+      }
 
-      const chunkResults = await Promise.all(chunkPromises);
-      const questionMap = new Map<string, Question>();
-      chunkResults.flat().forEach(q => questionMap.set(q.id, q));
+      // 3. Only query Firestore for truly missing IDs
+      const stillMissing = validIds.filter(id => !questionMap.has(id));
+      if (stillMissing.length > 0) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < stillMissing.length; i += 30) {
+          chunks.push(stillMissing.slice(i, i + 30));
+        }
+
+        const chunkPromises = chunks.map(async (chunk) => {
+          try {
+            const q = query(collection(db, 'questions'), where(documentId(), 'in', chunk));
+            const snap = await getDocs(q);
+            return snap.docs.map(d => {
+              const data = d.data();
+              const { correctAnswer: _ca, explanation: _ex, ...sanitized } = data;
+              return { id: d.id, ...sanitized } as Question;
+            });
+          } catch (e) {
+            const individualPromises = chunk.map(async (id) => {
+              try {
+                const d = await getDoc(doc(db, 'questions', id));
+                if (d.exists()) {
+                  const { correctAnswer: _ca, explanation: _ex, ...sanitized } = d.data();
+                  return { id: d.id, ...sanitized } as Question;
+                }
+              } catch (err) {}
+              return null;
+            });
+            const indRes = await Promise.all(individualPromises);
+            return indRes.filter((q): q is Question => q !== null);
+          }
+        });
+
+        const chunkResults = await Promise.all(chunkPromises);
+        chunkResults.flat().forEach(q => questionMap.set(q.id, q));
+      }
 
       // Return ordered by original requested ids
       return validIds.map(id => questionMap.get(id)).filter((q): q is Question => q !== undefined);
@@ -785,6 +820,16 @@ export const questionSetService = {
   },
 
   async getSetById(id: string): Promise<QuestionSet | null> {
+    if (!id) return null;
+
+    // 1. Check in-memory cache first (0 Firestore reads!)
+    const cachedSets = memoryCache.get('questionSets_all')?.data as QuestionSet[] | undefined;
+    if (Array.isArray(cachedSets)) {
+      const cachedHit = cachedSets.find(s => s.id === id);
+      if (cachedHit) return cachedHit;
+    }
+
+    // 2. Fetch from Firestore if not in memory cache
     try {
       const snap = await getDoc(doc(db, 'questionSets', id));
       if (snap.exists()) {
@@ -794,7 +839,7 @@ export const questionSetService = {
       console.error("getSetById error:", e);
     }
 
-    // Check local store
+    // 3. Check local store
     const localSets = getLocalCustomQuestionSets();
     const localFound = localSets.find(s => s.id === id);
     if (localFound) return localFound;
@@ -965,7 +1010,15 @@ export const assignmentService = {
   },
 
   async getAssignmentById(id: string): Promise<Assignment | null> {
-    if (deletedAssignmentIds.has(id)) return null;
+    if (!id || deletedAssignmentIds.has(id)) return null;
+
+    // 1. Check in-memory cache first (0 Firestore reads!)
+    const cachedAssignments = memoryCache.get('assignments_all')?.data as Assignment[] | undefined;
+    if (Array.isArray(cachedAssignments)) {
+      const hit = cachedAssignments.find(a => a.id === id);
+      if (hit) return { ...hit, ...(updatedAssignmentOverrides[id] || {}) };
+    }
+
     try {
       const snap = await getDoc(doc(db, 'assignments', id));
       if (snap.exists()) {
@@ -1383,6 +1436,11 @@ export const submissionService = {
         studentAnswer: stuAns !== undefined ? stuAns : null,
         correctAnswer: correctAnswer !== undefined ? correctAnswer : null,
         explanation: explanation || '',
+        ...(eq?.content ? { questionContent: eq.content } : {}),
+        ...(eq?.type ? { questionType: eq.type } : {}),
+        ...(Array.isArray(eq?.options) && eq.options.length > 0 ? { questionOptions: eq.options } : {}),
+        ...(eq?.imageUrl ? { questionImageUrl: eq.imageUrl } : {}),
+        ...(eq?.lessonName || eq?.lessonTitle ? { questionLessonName: eq.lessonName || eq.lessonTitle } : {}),
         subDetails: subDetails || null
       });
     }
