@@ -1790,7 +1790,7 @@ HS1005 | Hoàng Minh Đức | hoangminhduc@fpt.edu.vn`;
                           </div>
 
                           <button
-                            onClick={() => onNavigate('assignments_manager', { classId: selectedClass.id })}
+                            onClick={() => onNavigate('assignments_manager', { assignmentId: assign.id, classId: selectedClass.id })}
                             className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-full text-xs font-bold uppercase tracking-wide"
                           >
                             Xem chi tiết

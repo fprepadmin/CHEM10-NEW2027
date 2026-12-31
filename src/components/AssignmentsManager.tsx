@@ -48,9 +48,10 @@ interface AssignmentsManagerProps {
   onNavigate: (tab: string, param?: any) => void;
   initialClassId?: string;
   openSetId?: string;
+  openAssignmentId?: string;
 }
 
-export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNavigate, initialClassId, openSetId }) => {
+export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNavigate, initialClassId, openSetId, openAssignmentId }) => {
   const { user, isAdmin, isTeacher } = useAuth();
   
   // Data lists
@@ -157,8 +158,22 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
       setSubmissions(sub);
       setAllQuestions(q);
 
+      // Handle openAssignmentId prop when teacher clicks "Xem chi tiết" on a specific assignment from a Class
+      if (openAssignmentId) {
+        const targetAssign = a.find(item => item.id === openAssignmentId);
+        if (targetAssign) {
+          setActiveTab('all');
+          if (initialClassId) {
+            setSelectedClassFilter(initialClassId);
+          }
+          setDetailAssignment(targetAssign);
+          setDetailSubmissions(sub.filter(item => item.assignmentId === targetAssign.id));
+          setDetailActiveTab('students');
+        }
+      }
+
       // Handle openSetId prop ONLY when teacher explicitly clicked "Giao bài" on a specific exam set
-      if (openSetId) {
+      if (openSetId && !openAssignmentId) {
         const targetSet = s.find(item => item.id === openSetId);
         if (targetSet) {
           setActiveTab('create');
@@ -173,7 +188,7 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
         }
       }
 
-      if (initialClassId && !openSetId) {
+      if (initialClassId && !openSetId && !openAssignmentId) {
         setActiveTab('create');
         setWizardStep(1);
         setWizardData(prev => ({

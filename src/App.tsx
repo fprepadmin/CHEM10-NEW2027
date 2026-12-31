@@ -56,6 +56,7 @@ const MainLayout: React.FC = () => {
   const [bankChapterId, setBankChapterId] = useState<string | undefined>(undefined);
   const [preselectedChapterId, setPreselectedChapterId] = useState<string | undefined>(undefined);
   const [selectedOpenSetId, setSelectedOpenSetId] = useState<string | undefined>(undefined);
+  const [selectedOpenAssignmentId, setSelectedOpenAssignmentId] = useState<string | undefined>(undefined);
   const [jsonImportMode, setJsonImportMode] = useState<'bank' | 'exam'>('bank');
 
   // Automatically scroll main container to top whenever tab changes
@@ -138,6 +139,7 @@ const MainLayout: React.FC = () => {
     if (tab === 'assignments_manager') {
       setPreselectedClassId(param?.classId || undefined);
       setSelectedOpenSetId(param?.openSetId || undefined);
+      setSelectedOpenAssignmentId(param?.assignmentId || undefined);
     }
     if (tab === 'json_import') {
       setJsonImportMode(param?.mode || 'bank');
@@ -617,7 +619,8 @@ const MainLayout: React.FC = () => {
               <AssignmentsManager 
                 onNavigate={handleNavigate} 
                 initialClassId={preselectedClassId} 
-                openSetId={selectedOpenSetId} 
+                openSetId={selectedOpenSetId}
+                openAssignmentId={selectedOpenAssignmentId}
               />
             )}
             {isTeacher && currentTab === 'classes_manager' && <ClassesManager onNavigate={handleNavigate} />}
