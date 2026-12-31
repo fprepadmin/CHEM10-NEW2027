@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Check, X, AlertCircle, CheckCircle2, XCircle, HelpCircle, Lock } from 'lucide-react';
 import { Question, Submission } from '../types';
-import { questionService } from '../services/dbService';
+import { questionService, questionSetService, assignmentService } from '../services/dbService';
 import { formatStudentAnswer, formatCorrectAnswer, isAnswerFilled } from '../utils/answerFormatting';
 import { MathRenderer } from './MathRenderer';
 
@@ -21,25 +21,81 @@ export const SubmissionDetailReview: React.FC<SubmissionDetailReviewProps> = ({
   const [resolvedQuestions, setResolvedQuestions] = useState<Question[]>(initialQuestions || []);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
 
-  // If questions were not provided in props, fetch them directly by questionId from database
+  // Resolve all questions for this submission (supports both Question Bank AND Standalone/Embedded Exam Sets)
   useEffect(() => {
+    const questionIds = submission.details?.map(d => d.questionId).filter(Boolean) || [];
+    const baseMap = new Map<string, Question>();
     if (initialQuestions && initialQuestions.length > 0) {
-      setResolvedQuestions(initialQuestions);
-      return;
+      initialQuestions.forEach(q => {
+        if (q?.id) baseMap.set(q.id, q);
+      });
     }
 
-    const questionIds = submission.details?.map(d => d.questionId).filter(Boolean) || [];
-    if (questionIds.length === 0) return;
+    const missingIds = questionIds.filter(id => !baseMap.has(id));
+    if (missingIds.length === 0) {
+      setResolvedQuestions(Array.from(baseMap.values()));
+      return;
+    }
 
     let isMounted = true;
     const loadMissingQuestions = async () => {
       setLoadingQuestions(true);
       try {
-        const fromDb = await questionService.getQuestionsByIds(questionIds);
+        const map = new Map<string, Question>(baseMap);
+
+        // 1. Check standalone/embedded questions inside the submission's QuestionSet first
+        let targetSetId = submission.questionSetId;
+        if (!targetSetId && submission.assignmentId) {
+          try {
+            const assign = await assignmentService.getAssignmentById(submission.assignmentId);
+            if (assign?.questionSetId) targetSetId = assign.questionSetId;
+          } catch {}
+        }
+
+        if (targetSetId) {
+          try {
+            const set = await questionSetService.getSetById(targetSetId);
+            if (set?.questions && Array.isArray(set.questions)) {
+              set.questions.forEach(q => {
+                if (q?.id && !map.has(q.id)) map.set(q.id, q);
+              });
+            }
+          } catch {}
+        }
+
+        // 2. Fetch any still-missing questions from the global `questions` collection
+        let stillMissing = questionIds.filter(id => !map.has(id));
+        if (stillMissing.length > 0) {
+          const fromDb = await questionService.getQuestionsByIds(stillMissing);
+          fromDb.forEach(q => {
+            if (q?.id && !map.has(q.id)) map.set(q.id, q);
+          });
+        }
+
+        // 3. Final fallback: scan questionSets if submission.questionSetId was missing or migrated
+        stillMissing = questionIds.filter(id => !map.has(id));
+        if (stillMissing.length > 0) {
+          try {
+            const allSets = await questionSetService.getSets();
+            const missingSet = new Set(stillMissing);
+            for (const s of allSets) {
+              if (s.questions && Array.isArray(s.questions)) {
+                for (const q of s.questions) {
+                  if (q?.id && missingSet.has(q.id) && !map.has(q.id)) {
+                    map.set(q.id, q);
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+
         if (isMounted) {
-          const map = new Map<string, Question>();
-          fromDb.forEach(q => map.set(q.id, q));
           const ordered = questionIds.map(id => map.get(id)).filter(Boolean) as Question[];
+          // Keep any extra initialQuestions too
+          map.forEach((q, id) => {
+            if (!ordered.some(item => item.id === id)) ordered.push(q);
+          });
           setResolvedQuestions(ordered);
         }
       } catch (err) {

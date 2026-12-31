@@ -285,6 +285,29 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
     ? classes.find(c => c.id === detailClassFilterId) || null
     : null;
 
+  // Questions specifically belonging to the currently open detail assignment (supports both standalone Word/JSON sets & Question Bank sets)
+  const detailAssignmentQuestions: Question[] = detailAssignment
+    ? (() => {
+        const targetSet = sets.find(s => s.id === detailAssignment.questionSetId);
+        if (targetSet?.questions && targetSet.questions.length > 0) {
+          return targetSet.questions;
+        }
+        if (targetSet?.questionIds && targetSet.questionIds.length > 0) {
+          const qMap = new Map(allQuestions.map(q => [q.id, q]));
+          const matched = targetSet.questionIds.map(id => qMap.get(id)).filter((q): q is Question => Boolean(q));
+          if (matched.length > 0) return matched;
+        }
+        const submittedQIds = Array.from(
+          new Set(allDetailSubmissions.flatMap(s => (s.details || []).map(d => d.questionId)).filter(Boolean))
+        );
+        if (submittedQIds.length > 0) {
+          const qMap = new Map(allQuestions.map(q => [q.id, q]));
+          return submittedQIds.map(id => qMap.get(id)).filter((q): q is Question => Boolean(q));
+        }
+        return [];
+      })()
+    : [];
+
   // Update selected assignment details whenever assignment, submissions, or class filter changes
   useEffect(() => {
     if (detailAssignment) {
@@ -1698,12 +1721,12 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
                 <p className="text-xs text-slate-500">
                   Thống kê tỷ lệ trả lời đúng theo từng câu dựa trên {detailSubmissions.length} lượt nộp bài thực tế:
                 </p>
-                {allQuestions.length === 0 ? (
+                {detailAssignmentQuestions.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                    Chưa có danh sách câu hỏi.
+                    Chưa có danh sách câu hỏi cho đề này.
                   </div>
                 ) : (
-                  allQuestions.map((q, idx) => {
+                  detailAssignmentQuestions.map((q, idx) => {
                     const totalSubs = detailSubmissions.length;
                     const correctCount = detailSubmissions.filter(s => s.details?.some(d => d.questionId === q.id && d.isCorrect)).length;
                     const percent = totalSubs > 0 ? Math.round((correctCount / totalSubs) * 100) : 0;
