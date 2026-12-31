@@ -111,6 +111,7 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
 
   // Modal states
   const [detailAssignment, setDetailAssignment] = useState<Assignment | null>(null);
+  const [detailClassFilterId, setDetailClassFilterId] = useState<string>('ALL');
   const [detailSubmissions, setDetailSubmissions] = useState<Submission[]>([]);
   const [selectedSubmissionView, setSelectedSubmissionView] = useState<Submission | null>(null);
   const [detailActiveTab, setDetailActiveTab] = useState<'students' | 'questions' | 'topics'>('students');
@@ -158,16 +159,35 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
       setSubmissions(sub);
       setAllQuestions(q);
 
+      // Helper to filter submissions by a specific class using roster emails + class name fallback
+      const filterSubsByClass = (allSubs: Submission[], classId: string, classList: ClassRoom[]) => {
+        if (!classId || classId === 'ALL') return allSubs;
+        const targetClass = classList.find(cls => cls.id === classId);
+        if (!targetClass) return allSubs;
+        const targetEmails = new Set((targetClass.studentEmails || []).map(e => e.toLowerCase().trim()));
+        const targetName = (targetClass.name || '').trim().toLowerCase();
+        return allSubs.filter(item => {
+          const email = (item.studentEmail || '').toLowerCase().trim();
+          const subClass = (item.studentClass || '').trim().toLowerCase();
+          if (targetEmails.size > 0 && targetEmails.has(email)) return true;
+          if (targetName && subClass === targetName) return true;
+          return false;
+        });
+      };
+
       // Handle openAssignmentId prop when teacher clicks "Xem chi tiết" on a specific assignment from a Class
       if (openAssignmentId) {
         const targetAssign = a.find(item => item.id === openAssignmentId);
         if (targetAssign) {
           setActiveTab('all');
+          const targetClassFilter = initialClassId || 'ALL';
           if (initialClassId) {
             setSelectedClassFilter(initialClassId);
           }
+          setDetailClassFilterId(targetClassFilter);
           setDetailAssignment(targetAssign);
-          setDetailSubmissions(sub.filter(item => item.assignmentId === targetAssign.id));
+          const assignSubs = sub.filter(item => item.assignmentId === targetAssign.id);
+          setDetailSubmissions(filterSubsByClass(assignSubs, targetClassFilter, c));
           setDetailActiveTab('students');
         }
       }
@@ -222,13 +242,63 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
     };
   }, []);
 
-  // Update selected assignment details when changed
+  // Helper: check if a submission belongs to a specific ClassRoom
+  const doesSubmissionBelongToClass = (sub: Submission, cls: ClassRoom): boolean => {
+    const email = (sub.studentEmail || '').toLowerCase().trim();
+    const targetEmails = (cls.studentEmails || []).map(e => e.toLowerCase().trim());
+    if (targetEmails.length > 0 && targetEmails.includes(email)) return true;
+    const subClass = (sub.studentClass || '').trim().toLowerCase();
+    const clsName = (cls.name || '').trim().toLowerCase();
+    return Boolean(clsName && subClass === clsName);
+  };
+
+  // Helper: resolve the display class name for a submission within the detail assignment
+  const getSubmissionDisplayClass = (sub: Submission): string => {
+    const email = (sub.studentEmail || '').toLowerCase().trim();
+    const matched = classes.find(cls =>
+      (cls.studentEmails || []).some(e => e.toLowerCase().trim() === email)
+    );
+    if (matched) return matched.name;
+    return sub.studentClass || '';
+  };
+
+  // All submissions for the currently open detail assignment (unfiltered by class)
+  const allDetailSubmissions = detailAssignment
+    ? submissions.filter(s => s.assignmentId === detailAssignment.id)
+    : [];
+
+  // Classes attached to the currently open detail assignment
+  const detailAssignedClasses: ClassRoom[] = detailAssignment
+    ? (() => {
+        const ids = Array.isArray(detailAssignment.classIds) && detailAssignment.classIds.length > 0
+          ? detailAssignment.classIds
+          : detailAssignment.classId
+          ? [detailAssignment.classId]
+          : [];
+        return ids
+          .map(id => classes.find(c => c.id === id))
+          .filter((c): c is ClassRoom => Boolean(c));
+      })()
+    : [];
+
+  const activeDetailClass = detailClassFilterId !== 'ALL'
+    ? classes.find(c => c.id === detailClassFilterId) || null
+    : null;
+
+  // Update selected assignment details whenever assignment, submissions, or class filter changes
   useEffect(() => {
     if (detailAssignment) {
-      const subs = submissions.filter(s => s.assignmentId === detailAssignment.id);
-      setDetailSubmissions(subs);
+      const assignSubs = submissions.filter(s => s.assignmentId === detailAssignment.id);
+      if (detailClassFilterId !== 'ALL') {
+        const targetClass = classes.find(c => c.id === detailClassFilterId);
+        if (targetClass) {
+          setDetailSubmissions(assignSubs.filter(s => doesSubmissionBelongToClass(s, targetClass)));
+          return;
+        }
+      }
+      setDetailSubmissions(assignSubs);
     }
-  }, [detailAssignment, submissions]);
+  }, [detailAssignment, submissions, detailClassFilterId, classes]);
 
   // Keep selectedSubmissionView in sync if open
   useEffect(() => {
@@ -242,9 +312,16 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
 
   // Quick Action Handlers
   const handleOpenDetails = (assignment: Assignment) => {
+    const targetClassFilter = selectedClassFilter !== 'ALL' ? selectedClassFilter : 'ALL';
+    setDetailClassFilterId(targetClassFilter);
     setDetailAssignment(assignment);
-    const subs = submissions.filter(s => s.assignmentId === assignment.id);
-    setDetailSubmissions(subs);
+    const assignSubs = submissions.filter(s => s.assignmentId === assignment.id);
+    if (targetClassFilter !== 'ALL') {
+      const targetClass = classes.find(c => c.id === targetClassFilter);
+      setDetailSubmissions(targetClass ? assignSubs.filter(s => doesSubmissionBelongToClass(s, targetClass)) : assignSubs);
+    } else {
+      setDetailSubmissions(assignSubs);
+    }
     setDetailActiveTab('students');
   };
 
@@ -1373,10 +1450,10 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
           <div className="bg-white rounded-3xl max-w-4xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-6 my-8 max-h-[90vh] overflow-y-auto">
             {/* Modal Header */}
             <div className="flex items-start justify-between pb-4 border-b border-slate-100">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-50 text-cyan-800 border border-cyan-200">
-                    {detailAssignment.className}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-50 text-red-700 border border-red-200">
+                    {activeDetailClass ? `Lớp ${activeDetailClass.name}` : detailAssignment.className}
                   </span>
                   <span className="text-xs text-slate-500">
                     Hạn nộp: {detailAssignment.endAt ? detailAssignment.endAt.replace('T', ' ') : detailAssignment.deadline}
@@ -1395,11 +1472,60 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
               </button>
             </div>
 
+            {/* Per-Class Filter Pills inside Detail Modal */}
+            {detailAssignedClasses.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap bg-amber-50/50 border border-amber-200/70 rounded-2xl p-2.5">
+                <span className="text-[11px] font-bold text-slate-600 px-1.5 flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-red-600" />
+                  Lọc theo lớp:
+                </span>
+                {detailAssignedClasses.length > 1 && (
+                  <button
+                    onClick={() => setDetailClassFilterId('ALL')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      detailClassFilterId === 'ALL'
+                        ? 'bg-red-600 text-white shadow-xs'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:border-red-300 hover:text-red-700'
+                    }`}
+                  >
+                    Tất cả lớp ({allDetailSubmissions.length})
+                  </button>
+                )}
+                {detailAssignedClasses.map(cls => {
+                  const clsSubCount = allDetailSubmissions.filter(s => doesSubmissionBelongToClass(s, cls)).length;
+                  const clsTotalStudents = cls.studentEmails?.length || cls.studentCount || 0;
+                  const isActive = detailClassFilterId === cls.id;
+                  return (
+                    <button
+                      key={cls.id}
+                      onClick={() => setDetailClassFilterId(cls.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-red-600 text-white shadow-xs'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:border-red-300 hover:text-red-700'
+                      }`}
+                    >
+                      {cls.name} ({clsSubCount}{clsTotalStudents > 0 ? `/${clsTotalStudents}` : ''})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Live Progress Stats Banner */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
-                <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Đã nộp bài</span>
-                <div className="text-2xl font-black text-slate-900 mt-0.5">{detailSubmissions.length}</div>
+                <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
+                  {activeDetailClass ? `Đã nộp (${activeDetailClass.name})` : 'Đã nộp bài'}
+                </span>
+                <div className="text-2xl font-black text-slate-900 mt-0.5">
+                  {detailSubmissions.length}
+                  {activeDetailClass && (activeDetailClass.studentEmails?.length || activeDetailClass.studentCount || 0) > 0 && (
+                    <span className="text-sm font-bold text-slate-400 ml-1">
+                      / {activeDetailClass.studentEmails?.length || activeDetailClass.studentCount}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-200">
                 <span className="text-[10px] text-emerald-700 uppercase font-bold tracking-wider">Điểm trung bình</span>
@@ -1505,7 +1631,9 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
               <div className="space-y-3">
                 {detailSubmissions.length === 0 ? (
                   <div className="p-8 text-center text-slate-400 bg-slate-50 rounded-2xl">
-                    Chưa có học sinh nào nộp bài kiểm tra này.
+                    {activeDetailClass
+                      ? `Chưa có học sinh lớp ${activeDetailClass.name} nộp bài kiểm tra này.`
+                      : 'Chưa có học sinh nào nộp bài kiểm tra này.'}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
@@ -1516,7 +1644,14 @@ export const AssignmentsManager: React.FC<AssignmentsManagerProps> = ({ onNaviga
                             {idx + 1}
                           </span>
                           <div>
-                            <strong className="text-slate-900 block">{sub.studentName}</strong>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <strong className="text-slate-900">{sub.studentName}</strong>
+                              {getSubmissionDisplayClass(sub) && (
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-red-700 border border-amber-200">
+                                  {getSubmissionDisplayClass(sub)}
+                                </span>
+                              )}
+                            </div>
                             <span className="text-slate-400 text-[11px]">{sub.studentEmail}</span>
                           </div>
                         </div>
